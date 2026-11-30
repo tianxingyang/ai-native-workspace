@@ -18,6 +18,10 @@
 - 默认关闭。订阅和 API 是不同的显式配置。遇到额度耗尽、认证失败或后台不可用，记录阻塞；不静默切 API、不串账号、不随父会话继承广泛权限。凭据留在独立执行端，不能进群聊、日志或 OpenViking；开启新账户、真实资料或会计费流量前另行确定范围。
 - 实现顺序：先用无正式数据的隔离工作目录验证 Codex App Server 的协议与最小生命周期，再复用 ACP 客户端验证 Grok、Antigravity 的能力与权限，Claude SDK 保持独立适配。不做调度比较题库，也不把接入顺序当作调度方案结论。
 
+## T3 Code 源码参考
+
+借鉴协议与生命周期的边界，不接手 CoSeat 的 IM、记忆、授权或调度。见[固定提交的源码导读](../t3-code-provider-reference.md)。
+
 ## 机器核对与来源
 
 VitoYang-PC 命令检查：Codex CLI 0.172.0 提供 App Server stdio；Claude Code 2.1.332 已安装，但这不是 SDK 安装或凭据验证；Antigravity CLI 1.5.20 提供 ACP stdio；Grok Build 1.0.92 提供 ACP stdio。未读账号登录态、未新建 Agent 会话、无模型、未改凭据或部署。
