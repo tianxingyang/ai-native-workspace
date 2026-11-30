@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile, cp, stat, readdir } from 'node:fs/promises'
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { resolve, join, dirname, basename } from 'node:path';
+import { stageWindowsDesktopNode } from './stage-windows-desktop-node.mjs';
 
 if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Windows x64 build host required');
 const version = '24.22.2';
@@ -15,16 +16,11 @@ try { await stat(zip); } catch {
   await writeFile(zip, Buffer.from(await response.arrayBuffer()));
 }
 if (createHash('sha256').update(await readFile(zip)).digest('hex') !== sha256) throw new Error('Node archive checksum mismatch');
-const extracted = join(downloads, `node-v${version}-win-x64`);
-try { await stat(join(extracted, 'node.exe')); } catch {
-  const quote = value => "'" + value.replaceAll("'", "''") + "'";
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath ${quote(zip)} -DestinationPath ${quote(downloads)}`], { stdio: 'inherit', windowsHide: true });
-  if (result.status) throw new Error('Node extraction failed');
-}
-const runtime = resolve('.desktop/runtime'); await mkdir(runtime, { recursive: true });
-if (createHash('sha256').update(await readFile(join(extracted, 'node.exe'))).digest('hex') !== '1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9') throw new Error('Extracted Node checksum mismatch');
-await cp(join(extracted, 'node.exe'), join(runtime, 'node.exe'));
-await cp(join(extracted, 'LICENSE'), join(runtime, 'NODE-LICENSE.txt'));
+const runtime = resolve('.desktop/runtime');
+await stageWindowsDesktopNode({
+  zip, version, runtime,
+  expectedNodeSha256: '1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9',
+});
 await cp('dist/src', join(runtime, 'dist/src'), { recursive: true });
 await mkdir(join(runtime, 'dist/scripts'), { recursive: true });
 for (const name of ['desktop-host', 'desktop-recovery', 'web-demo', 'web-worker-demo', 'process-pair']) await cp(`dist/scripts/${name}.js`, join(runtime, `dist/scripts/${name}.js`));
