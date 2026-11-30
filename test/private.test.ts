@@ -5,7 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Server } from 'node:net';
-import { spawnSync } from 'node:child_process';
+import { createServer, get as httpGet } from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { parseControlConfig, parseWorkerConfig, protectedOrigin } from '../src/private/config.js';
@@ -421,6 +423,83 @@ test('private configuration refuses missing auth, public fixture identities and 
   assert.equal(child.status, 1);
   assert.match(child.stdout, /startup_failed/);
   assert.equal((child.stdout + child.stderr).includes(secrets.COSEAT_AGENT_TOKEN), false);
+});
+
+test('private entrypoint keeps web disabled by default and fences explicit loopback web', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'coseat-private-remote-'));
+  t.after(async () => { await rm(directory, { recursive: true, force: true }); });
+  const main = fileURLToPath(new URL('../src/private/control-main.js', import.meta.url));
+  const config = rawConfig(join(directory, 'control.sqlite'));
+  const cfgPath = join(directory, 'control.json');
+  const env = { ...process.env, ...secrets, COSEAT_CONFIG: cfgPath };
+  for (const port of [0, 80, 4317]) {
+    await writeFile(cfgPath, JSON.stringify({ ...config, port }));
+    const refused = spawnSync(process.execPath, [main, '--loopback-web'], {
+      env, windowsHide: true, encoding: 'utf8', timeout: 5000,
+    });
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout, /startup_failed/);
+  }
+  const probe = createServer();
+  const port = Number(new URL(await listen(probe)).port);
+  await close(probe);
+  await writeFile(cfgPath, JSON.stringify({ ...config, port }));
+  const base = 'http://127.0.0.1:' + port;
+  async function withChild(args: string[], run: () => Promise<void>) {
+    const child = spawn(process.execPath, [main, ...args], {
+      env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const exited = once(child, 'close');
+    let logs = '';
+    child.stdout.setEncoding('utf8').on('data', value => { logs += value; });
+    child.stderr.setEncoding('utf8').on('data', value => { logs += value; });
+    try {
+      await waitFor(() => logs.includes('control_ready'), 8000);
+      assert.equal((await fetch(base + '/health')).status, 200);
+      await run();
+    } finally {
+      child.kill();
+      await exited;
+      assert.ok(Object.values(secrets).every(secret => !logs.includes(secret)));
+    }
+  }
+  await withChild([], async () => {
+    assert.equal((await fetch(base + '/')).status, 401);
+  });
+  await withChild(['--loopback-web'], async () => {
+    const page = await fetch(base + '/');
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-security-policy') ?? '', /connect-src 'self'/);
+    assert.match(await page.text(), /CoSeat/);
+    assert.equal((await fetch(base + '/session')).status, 401);
+    assert.equal((await fetch(base + '/session', { headers: {
+      origin: 'https://outside.invalid', authorization: 'Bearer ' + secrets.COSEAT_OWNER_TOKEN,
+    } })).status, 403);
+    const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
+      httpGet(base + '/', { headers: { host: 'outside.invalid:' + port } }, response => {
+        response.resume(); resolve(response.statusCode);
+      }).on('error', reject);
+    });
+    assert.equal(wrongHost, 403);
+    const session = await requestJson<{ member: { id: string } }>(base, secrets.COSEAT_OWNER_TOKEN, '/session');
+    assert.equal(session.member.id, 'owner1');
+    const body = { ...scope, text: 'ordinary remote transport fixture', clientEventId: 'remote-web-message' };
+    const route = base + '/messages';
+    const auth = 'Bearer ' + secrets.COSEAT_OWNER_TOKEN;
+    const post = (origin: string) => fetch(route, {
+      method: 'POST', headers: { origin, authorization: auth, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal((await post('https://outside.invalid')).status, 403);
+    const accepted = await post(base);
+    assert.equal(accepted.status, 201); // The rejected request did not reserve or send the message.
+    const first = await accepted.json() as { message: Message };
+    const replay = await post(base);
+    assert.equal(replay.status, 200);
+    const second = await replay.json() as { message: Message; duplicate: boolean };
+    assert.equal(second.duplicate, true);
+    assert.equal(second.message.id, first.message.id);
+  });
 });
 
 test('outbound worker opens no inbound port and completes durable source-thread publication', async t => {
